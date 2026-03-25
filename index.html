@@ -1,0 +1,729 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>WIOA Career Pathway Generator</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-gray-50">
+  <a href="adult.html" style="text-decoration:underline;font-size:0.9rem">Adult version</a>
+
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useMemo, useState, useEffect } = React;
+
+    const STORAGE_KEY = "wioa_pathways_v1";
+    const loadRecords = () => {
+      try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; } catch { return []; }
+    };
+    const saveRecords = (records) => localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+
+    const PHASES = [
+      { key: "engagement", label: "Engagement / Eligibility" },
+      { key: "assessment", label: "Assessment / ISS" },
+      { key: "career", label: "Career Services" },
+      { key: "training", label: "Training" },
+      { key: "support", label: "Supportive Services" },
+      { key: "placement", label: "Placement" },
+      { key: "followup", label: "Follow-Up (Qtr 1–4)" },
+    ];
+
+    const BARRIER_LIBRARY = [
+      { key: "transport", label: "Transportation (Assistance)", recommend: ["Bus pass / gas card"] },
+      { key: "childcare", label: "Childcare", recommend: ["Childcare referral", "Supportive services policy"] },
+      { key: "transport_car", label: "Transportation (Vehicle)", recommend: ["Repair"] },
+      { key: "nrp", label: "Needs Related Payment", recommend: ["Justification"] },
+      { key: "housing", label: "Housing Instability", recommend: ["One-time rent/utility support", "Utility support"] },
+      { key: "justice", label: "Justice-Involved", recommend: ["Reentry program (e.g., Metro 180)"] },
+      { key: "language", label: "Limited English", recommend: ["ESL referral"] },
+      { key: "disability", label: "Disability", recommend: ["VR referral", "Accommodation plan"] },
+      { key: "other", label: "Other", recommend: ["Detail in casenote"] },
+      { key: "parenting/pregnant", label: "Parenting", recommend: ["Childcare, Referral, SNAP"] },
+      { key: "homeless", label: "Experiencing Homelessness", recommend: ["Housing Support, Rental Support, Legal Aid"] },
+      { key: "fostercare", label: "In or aged out of fostercare", recommend: ["Referrals"] },
+      { key: "hs_dropout", label: "High School Dropout", recommend: ["GED program", "Diploma Recovery", "GED Prep"] },
+      { key: "work", label: "Limited Work Experience", recommend: ["Soft skills Coaching", "Work Experience"] },
+      { key: "tools", label: "Training/Work Tools", recommend: ["Tools to perform job purchase"] },
+      { key: "Training", label: "Testing fees/Training Costs", recommend: ["ETPL training", "NCRC Silver", "Enrollment Agreement"] },
+    ];
+
+    const ACTIVITY_LIBRARY = [
+      { key: "orientation", phase: "engagement", label: "WIOA Orientation + NEWORKS" },
+      { key: "eligibility", phase: "engagement", label: "Eligibility Verification" },
+      { key: "assessments", phase: "assessment", label: "NCRC" },
+      { key: "oas", phase: "engagement", label: "Objective Assessment" },
+      { key: "onet_orientation", phase: "assessment", label: "ONET" },
+      { key: "iss", phase: "assessment", label: "ISS Goals + Objectives" },
+      { key: "resume", phase: "career", label: "Resume + Interview Coaching" },
+      { key: "jobsearch", phase: "career", label: "Job Search (Staff Assisted)" },
+      { key: "ita", phase: "training", label: "ITA for Occupational Training" },
+      { key: "wex", phase: "training", label: "Work Experience (WEX)" },
+      { key: "ojt", phase: "training", label: "On-the-Job Training (OJT)" },
+      { key: "support", phase: "support", label: "Supportive Services" },
+      { key: "placement", phase: "placement", label: "Job Placement + Retention Plan" },
+      { key: "msg", phase: "assessment", label: "Measureable Skills Gain" },
+      { key: "cred", phase: "followup", label: "Credential" },
+      { key: "follow", phase: "followup", label: "Follow-Up Contacts" },
+      { key: "incentive", phase: "followup", label: "Activity Incentives" },
+      { key: "onet_career_interest", phase: "assessment", label: "Interest Profiler" },
+      { key: "monthly_contact", phase: "engagement", label: "Monthly contact with CN" },
+      { key: "apprenticeship", phase: "training", label: "Apprenticeship" },
+    ];
+
+    const STATUS_COLORS = {
+      "Planned": "bg-sky-100 text-sky-900 border-sky-300",
+      "In Progress": "bg-amber-100 text-amber-900 border-amber-300",
+      "Completed": "bg-emerald-100 text-emerald-900 border-emerald-300",
+    };
+
+    function SectionTitle({ children, emoji }) {
+      return (
+        <div className="flex items-center gap-2 text-lg font-semibold">
+          <span className="text-xl">{emoji}</span>
+          <span>{children}</span>
+        </div>
+      );
+    }
+
+    function Field({ label, hint, children }) {
+      return (
+        <div className="space-y-2">
+          <div className="text-sm font-medium text-gray-700">{label}</div>
+          {children}
+          {hint ? <div className="text-xs text-gray-500">{hint}</div> : null}
+        </div>
+      );
+    }
+
+    function todayISO() {
+      return new Date().toISOString().slice(0, 10);
+    }
+
+    function formatNoteDate(value) {
+      if (!value) return "No date";
+      const d = new Date(`${value}T00:00:00`);
+      if (Number.isNaN(d.getTime())) return value;
+      return d.toLocaleDateString();
+    }
+
+    function App() {
+      const [participant, setParticipant] = useState({
+        name: "Client Name",
+        sid: "",
+        age: 20,
+        population: "Youth (14–24)",
+        education: "HS Diploma / GED",
+        veteran: false,
+        targetOccupation: "Target Career",
+        wageGoal: 22,
+        timelineMonths: 12,
+        credentialTarget: "Expected MSG/Credentials",
+      });
+
+      const [barriers, setBarriers] = useState(["transport"]);
+      const [activities, setActivities] = useState([
+        mkAct("orientation"),
+        mkAct("eligibility"),
+        mkAct("assessments", "Completed"),
+        mkAct("iss", "In Progress"),
+        mkAct("resume"),
+        mkAct("ita"),
+        mkAct("wex"),
+        mkAct("support"),
+        mkAct("placement"),
+        mkAct("follow"),
+      ]);
+
+      const [notes, setNotes] = useState(
+        "Goal: entry-level maintenance role at $22/hr within 6 months. Training via ITA + WEX at partner site. Supportive services for transportation (gas card) during first 2 pay periods."
+      );
+      const [compact, setCompact] = useState(false);
+      const [jsonText, setJsonText] = useState("");
+      const [printPathwayOnly, setPrintPathwayOnly] = useState(false);
+      const [records, setRecords] = useState([]);
+      const [selectedId, setSelectedId] = useState("");
+
+      useEffect(() => { setRecords(loadRecords()); }, []);
+
+      function ensureActivityShape(act) {
+        return {
+          ...act,
+          phase: act.phase || "career",
+          status: act.status || "Planned",
+          comment: act.comment ?? "",
+          caseNotes: Array.isArray(act.caseNotes) ? act.caseNotes.map(note => ({
+            id: note.id || crypto.randomUUID(),
+            date: note.date || todayISO(),
+            purpose: note.purpose ?? "",
+            text: note.text ?? "",
+          })) : [],
+        };
+      }
+
+      function normalizeActivities(list) {
+        return (list || []).map(ensureActivityShape);
+      }
+
+      function mkAct(key, status = "Planned") {
+        const lib = ACTIVITY_LIBRARY.find(a => a.key === key);
+        return ensureActivityShape({
+          id: `${key}-${Math.random().toString(36).slice(2, 8)}`,
+          label: lib?.label || "Custom Step",
+          phase: lib?.phase || "career",
+          status,
+        });
+      }
+
+      function addActivityFromLibrary(key) {
+        setActivities(prev => [...prev, mkAct(key)]);
+      }
+
+      function addCustomActivity() {
+        setActivities(prev => [
+          ...prev,
+          ensureActivityShape({
+            id: `custom-${Math.random().toString(36).slice(2, 8)}`,
+            label: "Custom Step",
+            phase: "career",
+            status: "Planned",
+          }),
+        ]);
+      }
+
+      function updateActivity(id, updates) {
+        setActivities(prev => prev.map(a => (a.id === id ? { ...a, ...updates } : a)));
+      }
+
+      function removeActivity(id) {
+        setActivities(prev => prev.filter(a => a.id !== id));
+      }
+
+      function addCaseNote(activityId) {
+        setActivities(prev => prev.map(a => {
+          if (a.id !== activityId) return a;
+          return {
+            ...a,
+            caseNotes: [
+              ...(a.caseNotes || []),
+              {
+                id: crypto.randomUUID(),
+                date: todayISO(),
+                purpose: "",
+                text: "",
+              }
+            ]
+          };
+        }));
+      }
+
+      function updateCaseNote(activityId, noteId, updates) {
+        setActivities(prev => prev.map(a => {
+          if (a.id !== activityId) return a;
+          return {
+            ...a,
+            caseNotes: (a.caseNotes || []).map(note => note.id === noteId ? { ...note, ...updates } : note)
+          };
+        }));
+      }
+
+      function removeCaseNote(activityId, noteId) {
+        setActivities(prev => prev.map(a => {
+          if (a.id !== activityId) return a;
+          return {
+            ...a,
+            caseNotes: (a.caseNotes || []).filter(note => note.id !== noteId)
+          };
+        }));
+      }
+
+      const recommendedSupports = useMemo(() => {
+        const items = [];
+        barriers.forEach(b => {
+          const bar = BARRIER_LIBRARY.find(x => x.key === b);
+          if (bar) items.push(...bar.recommend);
+        });
+        return [...new Set(items)];
+      }, [barriers]);
+
+      const phaseBuckets = useMemo(() => {
+        const map = Object.fromEntries(PHASES.map(p => [p.key, []]));
+        activities.forEach(a => map[a.phase]?.push(a));
+        return map;
+      }, [activities]);
+
+      function exportJSON() {
+        const payload = { participant, barriers, activities, notes };
+        setJsonText(JSON.stringify(payload, null, 2));
+      }
+
+      function importJSON() {
+        try {
+          const p = JSON.parse(jsonText);
+          setParticipant(p.participant || participant);
+          setBarriers(p.barriers || []);
+          setActivities(normalizeActivities(p.activities || []));
+          setNotes(p.notes || "");
+          alert("Imported.");
+        } catch (e) {
+          alert("Invalid JSON");
+        }
+      }
+
+      function saveToLibrary() {
+        const entry = {
+          id: selectedId || `path-${Math.random().toString(36).slice(2, 8)}`,
+          name: participant.name || "Untitled pathway",
+          savedAt: new Date().toISOString(),
+          payload: { participant, barriers, activities, notes },
+        };
+        const next = [...records.filter(r => r.id !== entry.id), entry];
+        setRecords(next);
+        saveRecords(next);
+        setSelectedId(entry.id);
+        alert("Saved to Library");
+      }
+
+      function loadFromLibrary(id) {
+        setSelectedId(id);
+        const rec = records.find(r => r.id === id);
+        if (!rec) return;
+        setParticipant(rec.payload.participant);
+        setBarriers(rec.payload.barriers);
+        setActivities(normalizeActivities(rec.payload.activities || []));
+        setNotes(rec.payload.notes);
+      }
+
+      function deleteFromLibrary(id) {
+        const next = records.filter(r => r.id !== id);
+        setRecords(next);
+        saveRecords(next);
+        setSelectedId("");
+      }
+
+      function toggleBarrier(key) {
+        setBarriers(prev => prev.includes(key) ? prev.filter(x => x !== key) : [...prev, key]);
+      }
+
+      function updateParticipant(field, value) {
+        setParticipant(prev => ({ ...prev, [field]: value }));
+      }
+
+      return (
+        <div className={printPathwayOnly ? "print-pathway-only" : ""}>
+          <div className="max-w-7xl mx-auto p-4 md:p-6">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <div className="text-2xl font-bold">WIOA Career Pathway Generator</div>
+                <div className="text-sm text-gray-600">Single-file prototype • Youth workflow • Save to browser</div>
+              </div>
+              <div className="flex gap-2 print:hidden">
+                <button onClick={() => setCompact(v => !v)} className="px-3 py-2 text-sm rounded-md border bg-white hover:bg-gray-50">
+                  {compact ? "Expanded View" : "Compact View"}
+                </button>
+                <button onClick={() => setPrintPathwayOnly(v => !v)} className="px-3 py-2 text-sm rounded-md border bg-white hover:bg-gray-50">
+                  {printPathwayOnly ? "Show Full App" : "Print Pathway Only"}
+                </button>
+                <button onClick={() => window.print()} className="px-3 py-2 text-sm rounded-md border bg-white hover:bg-gray-50">
+                  Print / PDF
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 print:grid-cols-3">
+              <div className="lg:col-span-1 print:col-span-1 print:hidden">
+                <div className={`bg-white rounded-xl border shadow-sm ${compact ? "p-3" : "p-5"} space-y-5`}>
+                  <SectionTitle emoji="🧑">Participant</SectionTitle>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Name">
+                      <input className="w-full h-10 px-3 border rounded-md" value={participant.name}
+                        onChange={e => updateParticipant("name", e.target.value)} />
+                    </Field>
+                    <Field label="SID / ID">
+                      <input className="w-full h-10 px-3 border rounded-md" value={participant.sid}
+                        onChange={e => updateParticipant("sid", e.target.value)} />
+                    </Field>
+                    <Field label="Age">
+                      <input type="number" className="w-full h-10 px-3 border rounded-md" value={participant.age}
+                        onChange={e => updateParticipant("age", Number(e.target.value || 0))} />
+                    </Field>
+                    <Field label="Population">
+                      <select className="w-full h-10 px-3 border rounded-md" value={participant.population}
+                        onChange={e => updateParticipant("population", e.target.value)}>
+                        <option>Youth (14–24)</option>
+                        <option>Adult</option>
+                        <option>Dislocated Worker</option>
+                      </select>
+                    </Field>
+                    <Field label="Education">
+                      <select className="w-full h-10 px-3 border rounded-md" value={participant.education}
+                        onChange={e => updateParticipant("education", e.target.value)}>
+                        <option>HS Diploma / GED</option>
+                        <option>Basic Skills Deficient</option>
+                        <option>Some College</option>
+                        <option>Credentialed</option>
+                      </select>
+                    </Field>
+                    <Field label="Veteran">
+                      <select className="w-full h-10 px-3 border rounded-md" value={participant.veteran ? "Yes" : "No"}
+                        onChange={e => updateParticipant("veteran", e.target.value === "Yes")}>
+                        <option>No</option>
+                        <option>Yes</option>
+                      </select>
+                    </Field>
+                  </div>
+
+                  <SectionTitle emoji="🎯">Goal</SectionTitle>
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field label="Target Occupation">
+                      <input className="w-full h-10 px-3 border rounded-md" value={participant.targetOccupation}
+                        onChange={e => updateParticipant("targetOccupation", e.target.value)} />
+                    </Field>
+                    <Field label="Wage Goal ($/hr)">
+                      <input type="number" className="w-full h-10 px-3 border rounded-md" value={participant.wageGoal}
+                        onChange={e => updateParticipant("wageGoal", Number(e.target.value || 0))} />
+                    </Field>
+                    <Field label="Timeline (months)">
+                      <input type="number" className="w-full h-10 px-3 border rounded-md" value={participant.timelineMonths}
+                        onChange={e => updateParticipant("timelineMonths", Number(e.target.value || 0))} />
+                    </Field>
+                    <Field label="Credential / MSG Target">
+                      <input className="w-full h-10 px-3 border rounded-md" value={participant.credentialTarget}
+                        onChange={e => updateParticipant("credentialTarget", e.target.value)} />
+                    </Field>
+                  </div>
+
+                  <SectionTitle emoji="🚧">Barriers & Support Needs</SectionTitle>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {BARRIER_LIBRARY.map(b => (
+                      <label key={b.key} className="flex items-start gap-2 border rounded-md p-2">
+                        <input type="checkbox" className="mt-1" checked={barriers.includes(b.key)}
+                          onChange={() => toggleBarrier(b.key)} />
+                        <div>
+                          <div className="text-sm font-medium">{b.label}</div>
+                          <div className="text-xs text-gray-500">{b.recommend.join(" • ")}</div>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+
+                  <Field label="Suggested Supports">
+                    <div className="flex flex-wrap gap-2">
+                      {recommendedSupports.length === 0
+                        ? <span className="text-sm text-gray-400">No suggested supports yet.</span>
+                        : recommendedSupports.map((s, i) => (
+                            <span key={i} className="text-xs bg-gray-100 border rounded-full px-2 py-1">{s}</span>
+                          ))
+                      }
+                    </div>
+                  </Field>
+
+                  <SectionTitle emoji="🧩">Activities / Career Pathway</SectionTitle>
+                  <div className="space-y-3">
+                    <div className="flex gap-2 flex-wrap">
+                      {ACTIVITY_LIBRARY.map(a => (
+                        <button key={a.key}
+                          onClick={() => addActivityFromLibrary(a.key)}
+                          className="text-xs px-2 py-1 rounded-full border bg-white hover:bg-gray-50">
+                          + {a.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button onClick={addCustomActivity}
+                      className="px-3 py-2 text-sm rounded-md border bg-white hover:bg-gray-50">
+                      Add Custom Step
+                    </button>
+
+                    <div className="space-y-3">
+                      {activities.map(a => (
+                        <div key={a.id} className="border rounded-lg p-3 space-y-3">
+                          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                            <Field label="Step Label">
+                              <input className="w-full h-10 px-3 border rounded-md"
+                                value={a.label}
+                                onChange={e => updateActivity(a.id, { label: e.target.value })} />
+                            </Field>
+                            <Field label="Phase">
+                              <select className="w-full h-10 px-3 border rounded-md"
+                                value={a.phase}
+                                onChange={e => updateActivity(a.id, { phase: e.target.value })}>
+                                {PHASES.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
+                              </select>
+                            </Field>
+                            <Field label="Status">
+                              <select className="w-full h-10 px-3 border rounded-md"
+                                value={a.status}
+                                onChange={e => updateActivity(a.id, { status: e.target.value })}>
+                                <option>Planned</option>
+                                <option>In Progress</option>
+                                <option>Completed</option>
+                              </select>
+                            </Field>
+                            <Field label="Remove">
+                              <button
+                                onClick={() => removeActivity(a.id)}
+                                className="w-full h-10 px-3 border rounded-md bg-white hover:bg-gray-50">
+                                Delete
+                              </button>
+                            </Field>
+                          </div>
+
+                          <Field label="Activity Comment / Detail">
+                            <textarea
+                              rows="2"
+                              className="w-full px-3 py-2 border rounded-md"
+                              value={a.comment || ""}
+                              onChange={e => updateActivity(a.id, { comment: e.target.value })}></textarea>
+                          </Field>
+
+                          <div className="border-t pt-3 space-y-3">
+                            <div className="flex items-center justify-between">
+                              <div>
+                                <div className="text-sm font-semibold text-gray-800">Activity Case Notes</div>
+                                <div className="text-xs text-gray-500">Archive each note with date and purpose under this activity.</div>
+                              </div>
+                              <button
+                                onClick={() => addCaseNote(a.id)}
+                                className="px-3 py-2 text-sm rounded-md border bg-white hover:bg-gray-50">
+                                Add note
+                              </button>
+                            </div>
+
+                            {(a.caseNotes || []).length === 0 && (
+                              <div className="text-xs text-gray-400 border border-dashed rounded-md p-3">
+                                No case notes archived for this activity yet.
+                              </div>
+                            )}
+
+                            {(a.caseNotes || []).map(note => (
+                              <div key={note.id} className="rounded-md border bg-gray-50 p-3 space-y-3">
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                  <Field label="Date">
+                                    <input
+                                      type="date"
+                                      className="w-full h-10 px-3 border rounded-md bg-white"
+                                      value={note.date || ""}
+                                      onChange={e => updateCaseNote(a.id, note.id, { date: e.target.value })} />
+                                  </Field>
+                                  <Field label="Purpose">
+                                    <input
+                                      className="w-full h-10 px-3 border rounded-md bg-white"
+                                      placeholder="Purpose of note"
+                                      value={note.purpose || ""}
+                                      onChange={e => updateCaseNote(a.id, note.id, { purpose: e.target.value })} />
+                                  </Field>
+                                  <Field label="Remove Note">
+                                    <button
+                                      onClick={() => removeCaseNote(a.id, note.id)}
+                                      className="w-full h-10 px-3 border rounded-md bg-white hover:bg-gray-100">
+                                      Delete note
+                                    </button>
+                                  </Field>
+                                </div>
+
+                                <Field label="Case Note">
+                                  <textarea
+                                    rows="4"
+                                    className="w-full px-3 py-2 border rounded-md bg-white"
+                                    placeholder="Enter case note tied to this activity"
+                                    value={note.text || ""}
+                                    onChange={e => updateCaseNote(a.id, note.id, { text: e.target.value })}></textarea>
+                                </Field>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <SectionTitle emoji="📝">General Plan Notes</SectionTitle>
+                  <Field label="Case Notes / Summary">
+                    <textarea rows="6"
+                      className="w-full px-3 py-2 border rounded-md"
+                      value={notes} onChange={e => setNotes(e.target.value)}></textarea>
+                  </Field>
+
+                  <div className="space-y-2">
+                    <Field label="Import JSON">
+                      <textarea rows="3" placeholder="Paste previously exported JSON here"
+                        className="w-full px-3 py-2 border rounded-md"
+                        value={jsonText} onChange={e => setJsonText(e.target.value)}></textarea>
+                    </Field>
+                    <div className="flex gap-2">
+                      <button onClick={importJSON} className="px-3 py-2 text-sm rounded-md border bg-white hover:bg-gray-50">Load</button>
+                      <button onClick={exportJSON} className="px-3 py-2 text-sm rounded-md border bg-white hover:bg-gray-50">Save</button>
+                    </div>
+                  </div>
+
+                  <SectionTitle emoji="📚">Library (saved pathways)</SectionTitle>
+                  <div className="space-y-2">
+                    <div className="flex gap-2 items-center">
+                      <select className="flex-1 h-10 px-3 border rounded-md" value={selectedId}
+                        onChange={e => loadFromLibrary(e.target.value)}>
+                        <option value="">— Select a saved pathway —</option>
+                        {records.map(r => (
+                          <option key={r.id} value={r.id}>
+                            {r.name} • {new Date(r.savedAt).toLocaleDateString()}
+                          </option>
+                        ))}
+                      </select>
+                      <button onClick={saveToLibrary} className="px-3 py-2 text-sm rounded-md border bg-white hover:bg-gray-50">
+                        Save to Library
+                      </button>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        disabled={!selectedId}
+                        onClick={() => deleteFromLibrary(selectedId)}
+                        className="px-3 py-2 text-sm rounded-md border bg-white hover:bg-gray-50 disabled:opacity-50">
+                        Delete Selected
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-gray-500">
+                      Tip: The Library saves to <code>localStorage</code> on this device/browser.
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="lg:col-span-2 print:col-span-2">
+                <div className={`bg-white rounded-xl border shadow-sm ${compact ? "p-3" : "p-6"} print-target-pathway`}>
+                  <div className="flex items-start justify-between mb-4">
+                    <div>
+                      <div className="text-xl font-semibold">Career Pathway</div>
+                      <div className="text-sm text-gray-600">
+                        Target: {participant.targetOccupation} • Wage Goal: ${participant.wageGoal}/hr • Timeline: {participant.timelineMonths} mo
+                      </div>
+                      <div className="text-xs text-gray-500">Credential(s): {participant.credentialTarget}</div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-sm text-gray-700 font-medium">Legend</div>
+                      <div className="flex gap-2 mt-1 flex-wrap">
+                        {["Planned","In Progress","Completed"].map(s => (
+                          <span key={s} className={`px-2 py-0.5 text-xs rounded-full border ${STATUS_COLORS[s]}`}>{s}</span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-7 gap-3">
+                    {PHASES.map(phase => (
+                      <div key={phase.key} className="relative">
+                        <div className="sticky top-0 z-10 bg-white/80 backdrop-blur border-b px-2 py-1 rounded-t-md">
+                          <div className="text-xs uppercase tracking-wide text-gray-500">{phase.label}</div>
+                        </div>
+                        <div className="space-y-2 pt-2">
+                          {phaseBuckets[phase.key].length === 0 && (
+                            <div className="text-xs text-gray-400 border border-dashed rounded-md p-2">No steps yet.</div>
+                          )}
+                          {phaseBuckets[phase.key].map(step => (
+                            <div key={step.id} className={`border rounded-md p-2 shadow-sm ${STATUS_COLORS[step.status]} bg-opacity-60`}>
+                              <div className="text-sm font-medium leading-tight">{step.label}</div>
+                              <div className="flex items-center justify-between mt-1 text-[11px] opacity-80">
+                                <span>Status: {step.status}</span>
+                                <span>→</span>
+                              </div>
+                              {(step.comment ?? "").trim() !== "" && (
+                                <div className="mt-2 text-xs text-gray-700 whitespace-pre-line leading-snug">{step.comment}</div>
+                              )}
+                              {(step.caseNotes || []).length > 0 && (
+                                <div className="mt-2 border-t border-black/10 pt-2 space-y-2">
+                                  <div className="text-[11px] font-semibold text-gray-700">Archived Case Notes</div>
+                                  {(step.caseNotes || []).map(note => (
+                                    <div key={note.id} className="rounded border border-black/10 bg-white/60 p-2 text-xs text-gray-700">
+                                      <div className="font-medium">{formatNoteDate(note.date)}{note.purpose ? ` • ${note.purpose}` : ""}</div>
+                                      {(note.text || "").trim() !== "" && (
+                                        <div className="mt-1 whitespace-pre-line leading-snug">{note.text}</div>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div className="col-span-1 border-dashed border rounded-lg">
+                      <div className="p-3">
+                        <div className="text-sm font-semibold mb-2">Participant Snapshot</div>
+                        <div className="text-xs text-gray-600 space-y-1">
+                          <div><strong>Name:</strong> {participant.name}</div>
+                          <div><strong>SID:</strong> {participant.sid || "—"}</div>
+                          <div><strong>Population:</strong> {participant.population} • <strong>Age:</strong> {participant.age}</div>
+                          <div><strong>Education:</strong> {participant.education} • <strong>Veteran:</strong> {participant.veteran ? "Yes" : "No"}</div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="col-span-1 border-dashed border rounded-lg">
+                      <div className="p-3">
+                        <div className="text-sm font-semibold mb-2">Barriers Selected</div>
+                        <div className="flex flex-wrap gap-1">
+                          {barriers.length === 0 && <span className="text-xs text-gray-400">None</span>}
+                          {barriers.map(b => (
+                            <span key={b} className="text-[11px] bg-gray-100 border rounded px-2 py-0.5">
+                              {BARRIER_LIBRARY.find(x => x.key === b)?.label}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="col-span-1 border-dashed border rounded-lg">
+                      <div className="p-3">
+                        <div className="text-sm font-semibold mb-2">Case Notes</div>
+                        <div className="text-xs whitespace-pre-wrap text-gray-700">{notes}</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-6 text-[11px] text-gray-500">
+                    <div><strong>Tip:</strong> Use <em>Print</em> to save as PDF, or <em>Export JSON</em> to reuse this plan later.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <style>{`
+            @media print {
+              body { background: white; }
+              .print\\:grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+              .print\\:col-span-2 { grid-column: span 2 / span 2; }
+              .print\\:col-span-1 { grid-column: span 1 / span 1; }
+            }
+
+            @media print {
+              .print-pathway-only * {
+                visibility: hidden !important;
+              }
+              .print-pathway-only .print-target-pathway,
+              .print-pathway-only .print-target-pathway * {
+                visibility: visible !important;
+              }
+              .print-pathway-only .print-target-pathway {
+                position: absolute !important;
+                inset: 0 !important;
+                margin: 0 !important;
+                box-shadow: none !important;
+                border: none !important;
+              }
+            }
+          `}</style>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
